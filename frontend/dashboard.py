@@ -3,6 +3,7 @@ import json
 import time
 from datetime import datetime, timezone
 from html import escape
+from pathlib import Path
 
 import requests
 import pandas as pd
@@ -55,11 +56,10 @@ html, body, [class*="css"] { font-family:'DM Sans',sans-serif; }
 .stApp { background:radial-gradient(ellipse at 70% -15%, #142849 0%, #080F1E 42%, #070D19 100%); color:var(--white); }
 [data-testid="stHeader"] {
     background:transparent !important;
-    height:0 !important;
-    min-height:0 !important;
-    box-shadow:none !important;
 }
-[data-testid="stToolbar"] { visibility:hidden !important; }
+[data-testid="stToolbar"] {
+    visibility:visible !important;
+}
 [data-testid="stAppViewBlockContainer"] { padding-top:.8rem !important; }
 .block-container { max-width:1540px; padding-top:.8rem; padding-bottom:2.5rem; }
 [data-testid="stSidebar"] { background:linear-gradient(180deg,#0D192D 0%,#091222 100%); border-right:1px solid #1E304B; }
@@ -616,37 +616,359 @@ elif page == "Transaction History":
 # ============================================================
 # 5. MODEL PERFORMANCE
 # ============================================================
+
 elif page == "Model Performance":
-    st.markdown("### Model registry & performance")
-    st.caption("Deployment metadata is read from /v1/models. Training evaluation metrics are shown only if the backend actually exposes them.")
-    if models:
-        cols = st.columns(3, gap="medium")
-        for col, key in zip(cols, ["ulb", "ieee_cis", "elliptic"]):
-            item = models.get(key, {})
-            info = DOMAINS[key]
+    st.markdown("### Model Performance & Evaluation")
+    st.caption(
+        "Evaluation results are calculated from saved labelled prediction "
+        "files. Dataset splits are shown explicitly."
+    )
+
+    evaluation_root = Path(__file__).resolve().parent / "evaluation_data"
+
+    evaluation_config = {
+        "ULB": {
+            "file": "phase_3_outputs/ulb/predictions/ulb_final_test_predictions.csv",
+            "split": "Test",
+            "threshold": 0.25,
+            "color": "#35B8FF",
+            "expected_rows": 42722,
+        },
+        "IEEE-CIS": {
+            "file": "phase_3_outputs/ieee_cis/predictions/ieee_validation_predictions.csv",
+            "split": "Validation",
+            "threshold": 0.67,
+            "color": "#B66BFF",
+            "expected_rows": 118108,
+        },
+        "Elliptic": {
+            "file": "phase_3_outputs/elliptic/predictions/elliptic_champion_test_predictions.csv",
+            "split": "Test",
+            "threshold": 0.76,
+            "color": "#19D6D0",
+            "expected_rows": 8841,
+        },
+    }
+
+   
+    @st.cache_data(show_spinner=False)
+    def load_evaluation_csv(file_path, modified_time):
+        return pd.read_csv(file_path)
+
+    evaluation_results = {}
+    evaluation_errors = {}
+
+    from sklearn.metrics import (
+        roc_auc_score,
+        average_precision_score,
+        precision_score,
+        recall_score,
+        f1_score,
+        accuracy_score,
+        confusion_matrix,
+        brier_score_loss,
+        roc_curve,
+        precision_recall_curve,
+    )
+
+    for domain, cfg in evaluation_config.items():
+        file_path = evaluation_root / cfg["file"]
+
+        if not file_path.exists():
+            evaluation_errors[domain] = f"Prediction file not found: {file_path}"
+            continue
+
+        try:
+            df = load_evaluation_csv(
+                str(file_path),
+                file_path.stat().st_mtime
+            )
+
+            required = {"actual", "fraud_probability"}
+            if not required.issubset(df.columns):
+                raise ValueError(
+                    f"Missing required columns: {required - set(df.columns)}"
+                )
+
+            y = pd.to_numeric(
+                df["actual"], errors="coerce"
+            )
+            scores = pd.to_numeric(
+                df["fraud_probability"], errors="coerce"
+            )
+
+            valid = y.notna() & scores.notna()
+            y = y.loc[valid].astype(int)
+            scores = scores.loc[valid].astype(float)
+
+            if len(y) == 0:
+                raise ValueError("No valid prediction rows.")
+
+            if not set(y.unique()).issubset({0, 1}):
+                raise ValueError("Actual labels must be binary 0/1.")
+
+            if not np.isfinite(scores).all():
+                raise ValueError("Scores contain non-finite values.")
+
+            if not scores.between(0, 1).all():
+                raise ValueError("Scores must be between 0 and 1.")
+
+            if y.nunique() != 2:
+                raise ValueError("Both classes are required for ROC/PR curves.")
+
+            threshold = cfg["threshold"]
+            predicted = (scores >= threshold).astype(int)
+            cm = confusion_matrix(y, predicted, labels=[0, 1])
+
+            evaluation_results[domain] = {
+                "split": cfg["split"],
+                "threshold": threshold,
+                "rows": len(y),
+                "fraud_count": int(y.sum()),
+                "prevalence": float(y.mean()),
+                "roc_auc": float(roc_auc_score(y, scores)),
+                "pr_auc": float(average_precision_score(y, scores)),
+                "accuracy": float(accuracy_score(y, predicted)),
+                "precision": float(
+                    precision_score(y, predicted, zero_division=0)
+                ),
+                "recall": float(
+                    recall_score(y, predicted, zero_division=0)
+                ),
+                "f1": float(f1_score(y, predicted, zero_division=0)),
+                "brier": float(brier_score_loss(y, scores)),
+                "confusion": cm,
+                "roc_curve": roc_curve(y, scores),
+                "pr_curve": precision_recall_curve(y, scores),
+                "color": cfg["color"],
+                "expected_rows": cfg["expected_rows"],
+            }
+
+        except Exception as exc:
+            evaluation_errors[domain] = str(exc)
+
+    if evaluation_errors:
+        for domain, error in evaluation_errors.items():
+            st.error(f"{domain}: {error}")
+
+    if evaluation_results:
+        st.markdown("#### Evaluation overview")
+
+        cols = st.columns(len(evaluation_results))
+
+        for col, (domain, result) in zip(
+            cols, evaluation_results.items()
+        ):
             with col:
-                enabled = str(item.get("status", "")).startswith("ENABLED")
-                st.markdown(f"""<div class="domain-card">
-                <div class="eyebrow">{escape(info['full'])}</div>
-                <div class="domain-name">{escape(info['name'])}</div>
-                <div class="domain-meta">Architecture: {escape(safe_text(item.get('model')))}<br>
-                Feature count: {escape(safe_text(item.get('feature_count')))}<br>
-                Threshold: {escape(safe_text(item.get('threshold')))}<br>
-                State: <span style="color:{'#36DFA8' if enabled else '#FF7184'}">{'ENABLED' if enabled else escape(safe_text(item.get('status')))}</span><br>
-                Explainability: {escape(safe_text(item.get('explainability')))}</div></div>""", unsafe_allow_html=True)
+                st.markdown(
+                    f"""
+                    <div class="domain-card">
+                    <div class="eyebrow">{result['split']} evaluation</div>
+                    <div class="domain-name">{domain}</div>
+                    <div class="domain-meta">
+                    Records: {result['rows']:,}<br>
+                    Fraud cases: {result['fraud_count']:,}<br>
+                    Threshold: {result['threshold']:.2f}<br>
+                    ROC-AUC: {result['roc_auc']:.4f}<br>
+                    PR-AUC: {result['pr_auc']:.4f}
+                    </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
         st.markdown("---")
-        st.markdown("#### Available evaluation metrics")
-        st.warning("ROC-AUC, precision, recall, F1, confusion matrices and calibration metrics are not exposed by the current model registry endpoint. They are intentionally not fabricated here.")
-        with st.expander("Known model configuration"):
+        st.markdown("#### Performance metrics comparison")
+
+        metric_rows = []
+        for domain, result in evaluation_results.items():
+            metric_rows.append({
+                "Domain": domain,
+                "Split": result["split"],
+                "Records": result["rows"],
+                "ROC-AUC": result["roc_auc"],
+                "PR-AUC": result["pr_auc"],
+                "Precision": result["precision"],
+                "Recall": result["recall"],
+                "F1": result["f1"],
+                "Accuracy": result["accuracy"],
+                "Brier score": result["brier"],
+                "Threshold": result["threshold"],
+            })
+
+        metrics_df = pd.DataFrame(metric_rows)
+        st.dataframe(
+            metrics_df,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.caption(
+            "Metrics are calculated from the saved prediction scores at "
+            "the listed decision thresholds. Brier score is shown as a "
+            "scoring metric, not as proof of independent calibration."
+        )
+
+        st.markdown("---")
+        st.markdown("#### ROC curve")
+
+        roc_fig = go.Figure()
+
+        for domain, result in evaluation_results.items():
+            fpr, tpr, _ = result["roc_curve"]
+            roc_fig.add_trace(
+                go.Scatter(
+                    x=fpr,
+                    y=tpr,
+                    mode="lines",
+                    name=f"{domain} ({result['roc_auc']:.3f})",
+                    line=dict(color=result["color"], width=2.5),
+                )
+            )
+
+        roc_fig.add_trace(
+            go.Scatter(
+                x=[0, 1],
+                y=[0, 1],
+                mode="lines",
+                name="Random baseline",
+                line=dict(color="#91A6C4", dash="dash"),
+            )
+        )
+
+        roc_fig.update_layout(
+            template="plotly_dark",
+            height=430,
+            xaxis_title="False Positive Rate",
+            yaxis_title="True Positive Rate",
+            legend_title="Model / ROC-AUC",
+            margin=dict(l=25, r=25, t=25, b=25),
+        )
+        st.plotly_chart(roc_fig, use_container_width=True)
+
+        st.markdown("#### Precision–Recall curve")
+
+        pr_fig = go.Figure()
+
+        for domain, result in evaluation_results.items():
+            precision_values, recall_values, _ = result["pr_curve"]
+
+            pr_fig.add_trace(
+                go.Scatter(
+                    x=recall_values,
+                    y=precision_values,
+                    mode="lines",
+                    name=f"{domain} ({result['pr_auc']:.3f})",
+                    line=dict(color=result["color"], width=2.5),
+                )
+            )
+
+        pr_fig.update_layout(
+            template="plotly_dark",
+            height=430,
+            xaxis_title="Recall",
+            yaxis_title="Precision",
+            legend_title="Model / Average Precision",
+            margin=dict(l=25, r=25, t=25, b=25),
+        )
+        st.plotly_chart(pr_fig, use_container_width=True)
+
+        st.markdown("---")
+        st.markdown("#### Confusion matrices")
+
+        matrix_cols = st.columns(len(evaluation_results))
+
+        for col, (domain, result) in zip(
+            matrix_cols, evaluation_results.items()
+        ):
+            with col:
+                st.markdown(
+                    f"**{domain} — {result['split']}**"
+                )
+
+                cm = result["confusion"]
+
+                fig = go.Figure(
+                    data=go.Heatmap(
+                        z=cm,
+                        x=["Predicted Normal", "Predicted Fraud"],
+                        y=["Actual Normal", "Actual Fraud"],
+                        text=cm,
+                        texttemplate="%{text:,}",
+                        colorscale="Blues",
+                        showscale=False,
+                    )
+                )
+
+                fig.update_layout(
+                    template="plotly_dark",
+                    height=330,
+                    margin=dict(l=10, r=10, t=15, b=10),
+                )
+                st.plotly_chart(
+                    fig,
+                    use_container_width=True,
+                    key=f"cm_{domain}",
+                )
+
+        st.markdown("---")
+        st.markdown("#### Evaluation integrity notes")
+
+        for domain, result in evaluation_results.items():
+            if result["rows"] != result["expected_rows"]:
+                st.warning(
+                    f"{domain}: prediction file contains "
+                    f"{result['rows']:,} valid rows, while the Phase 9 "
+                    f"scorecard reports {result['expected_rows']:,}. "
+                    "The dashboard displays the prediction-file count."
+                )
+
+        if "IEEE-CIS" in evaluation_results:
+            st.info(
+                "IEEE-CIS metrics are from the labelled validation split. "
+                "The official test set is not represented as labelled test "
+                "performance."
+            )
+
+        st.info(
+            "ROC and precision–recall curves are computed from the saved "
+            "continuous prediction scores. Confusion matrices use the "
+            "domain-specific thresholds. These results describe the "
+            "evaluated datasets and do not certify real-world performance."
+        )
+
+        with st.expander("Show detailed evaluation data"):
+            st.dataframe(
+                metrics_df,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    else:
+        st.warning(
+            "No evaluation results could be loaded. Check the evaluation "
+            "root path and prediction CSV files."
+        )
+
+    if models:
+        with st.expander("Deployment model registry"):
             st.json(models_data)
     else:
-        st.error(f"Model registry unavailable: {models_error}")
-    help_box("Model Performance", [
-        "Use the three model cards to compare architecture, expected feature count, decision threshold and enabled status.",
-        "Check explainability availability before requesting feature-level interpretation.",
-        "Do not interpret a threshold as an accuracy or performance metric.",
-        "To add ROC-AUC, precision, recall, F1 and confusion matrices, publish verified evaluation artifacts through a dedicated backend endpoint or report file.",
-    ], "The current API does not provide evaluation metrics. This page reports deployment configuration, not model quality certification.")
+        st.warning(
+            f"Model registry unavailable: {models_error}"
+        )
+
+    help_box(
+        "Model Performance",
+        [
+            "Compare model metrics only with their displayed evaluation splits.",
+            "ROC-AUC measures ranking performance across thresholds.",
+            "PR-AUC is especially useful when fraud cases are rare.",
+            "Confusion matrices show the classification outcomes at the configured threshold.",
+            "A decision threshold is not an accuracy score.",
+        ],
+        "IEEE-CIS uses validation results. Its official test labels are unavailable."
+    )
 
 # ============================================================
 # 6. EXPLAINABILITY
