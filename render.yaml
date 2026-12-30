@@ -2,5 +2,17 @@ services:
   - type: web
     name: fraudshield-api
     runtime: python
-    buildCommand: pip install -r phase_6_outputs/app/requirements.txt
+    region: singapore
+    plan: free
+    buildCommand: pip install -r phase_6_outputs/app/requirements.txt && mkdir -p phase_6_outputs/logs
     startCommand: uvicorn app.main:app --app-dir phase_6_outputs --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: FRAUDSHIELD_ROOT
+        value: .
+      - key: FRAUDSHIELD_HARDENED_MODE
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: FRAUDSHIELD_API_KEY
+        sync: false
