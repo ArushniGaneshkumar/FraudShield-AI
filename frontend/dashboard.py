@@ -624,12 +624,9 @@ elif page == "Model Performance":
         "files. Dataset splits are shown explicitly."
     )
 
-  
-from pathlib import Path
+    evaluation_root = Path(__file__).resolve().parent / "evaluation_data"
 
-evaluation_root = Path(__file__).resolve().parent / "evaluation_data"
-
-evaluation_config = {
+    evaluation_config = {
         "ULB": {
             "file": "phase_3_outputs/ulb/predictions/ulb_final_test_predictions.csv",
             "split": "Test",
@@ -653,6 +650,7 @@ evaluation_config = {
         },
     }
 
+   
     @st.cache_data(show_spinner=False)
     def load_evaluation_csv(file_path, modified_time):
         return pd.read_csv(file_path)
