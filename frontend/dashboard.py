@@ -629,8 +629,7 @@ from pathlib import Path
 
 evaluation_root = Path(__file__).resolve().parent / "evaluation_data"
 
-
-    evaluation_config = {
+evaluation_config = {
         "ULB": {
             "file": "phase_3_outputs/ulb/predictions/ulb_final_test_predictions.csv",
             "split": "Test",
