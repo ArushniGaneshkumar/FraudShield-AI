@@ -624,12 +624,11 @@ elif page == "Model Performance":
         "files. Dataset splits are shown explicitly."
     )
 
-    evaluation_root = Path(
-        os.getenv(
-            "FRAUDSHIELD_EVAL_ROOT",
-            "/content/gdrive/MyDrive/FraudShield_AI"
-        )
-    )
+  
+from pathlib import Path
+
+evaluation_root = Path(__file__).resolve().parent / "evaluation_data"
+
 
     evaluation_config = {
         "ULB": {
