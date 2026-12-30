@@ -1,4 +1,3 @@
-from pathlib import Path
 import os
 import json
 import time
@@ -56,11 +55,10 @@ html, body, [class*="css"] { font-family:'DM Sans',sans-serif; }
 .stApp { background:radial-gradient(ellipse at 70% -15%, #142849 0%, #080F1E 42%, #070D19 100%); color:var(--white); }
 [data-testid="stHeader"] {
     background:transparent !important;
-    height:0 !important;
-    min-height:0 !important;
-    box-shadow:none !important;
 }
-[data-testid="stToolbar"] { visibility:hidden !important; }
+[data-testid="stToolbar"] {
+    visibility:visible !important;
+}
 [data-testid="stAppViewBlockContainer"] { padding-top:.8rem !important; }
 .block-container { max-width:1540px; padding-top:.8rem; padding-bottom:2.5rem; }
 [data-testid="stSidebar"] { background:linear-gradient(180deg,#0D192D 0%,#091222 100%); border-right:1px solid #1E304B; }
@@ -628,7 +626,7 @@ elif page == "Model Performance":
     evaluation_root = Path(
         os.getenv(
             "FRAUDSHIELD_EVAL_ROOT",
-            str(Path(__file__).resolve().parent / "evaluation_data")
+            "/content/gdrive/MyDrive/FraudShield_AI"
         )
     )
 
