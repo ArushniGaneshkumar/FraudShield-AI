@@ -1,0 +1,17 @@
+.git
+.gitignore
+.github
+.ipynb_checkpoints
+__pycache__
+**/__pycache__
+*.py[cod]
+*.ipynb
+*.log
+*.jsonl
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+Fraudshield_AI.mp4
+frontend/dashboard.py.backup_*

@@ -86,6 +86,20 @@ def load_artifacts():
     if not BUNDLE_PATH.exists():
         raise FileNotFoundError(f"Adapter bundle not found: {BUNDLE_PATH}")
     bundle = joblib.load(BUNDLE_PATH)
+
+    # Resolve stale absolute paths from older Colab mount locations.
+    ieee_model_path = Path(str(bundle.get("ieee_model_path", "")))
+    if not ieee_model_path.exists():
+        corrected_ieee_path = (
+            ROOT / "phase_3_outputs/ieee_cis/models/ieee_lightgbm.txt"
+        )
+        if corrected_ieee_path.exists():
+            bundle["ieee_model_path"] = str(corrected_ieee_path)
+            logger.info(
+                "Resolved IEEE model path to deployment root: %s",
+                corrected_ieee_path
+            )
+
     required = {"ulb_model", "ulb_columns", "thresholds"}
     missing = required - set(bundle)
     if missing:
