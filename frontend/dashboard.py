@@ -282,7 +282,7 @@ metrics_data, metrics_error = safe_get("/v1/stream/metrics")
 models = get_model_map(models_data)
 api_online = health is not None
 db_online = bool(ready and ready.get("database_connected"))
-worker_online = bool(stream_data and stream_data.get("worker_running"))
+worker_online = bool(metrics_data and metrics_data.get("worker_running"))
 active_models = sum(
     1 for item in models.values()
     if isinstance(item, dict) and str(item.get("status", "")).startswith("ENABLED")
@@ -367,7 +367,7 @@ if page == "Dashboard":
         health_rows = [
             ("API service", api_online, health_error),
             ("PostgreSQL", db_online, ready_error),
-            ("Queue worker", worker_online, stream_error),
+            ("Queue worker", worker_online, metrics_error),
         ]
         for label, ok, err in health_rows:
             a, b = st.columns([2, 1])
@@ -690,8 +690,8 @@ elif page == "Alerts & Monitoring":
         panel_title("Worker & queue status")
         if stream_data:
             status_rows = {
-                "Worker running": stream_data.get("worker_running"),
-                "Worker ID": stream_data.get("worker_id"),
+                "Worker running": metrics_data.get("worker_running") if metrics_data else None,
+                "Worker ID": metrics_data.get("worker_id") if metrics_data else None,
                 "Queue durability": stream_data.get("queue_durability"),
                 "Queue depth": stream_data.get("queue_depth"),
                 "Queue capacity": stream_data.get("queue_capacity"),
