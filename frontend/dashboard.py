@@ -628,7 +628,7 @@ elif page == "Model Performance":
     evaluation_root = Path(
         os.getenv(
             "FRAUDSHIELD_EVAL_ROOT",
-            "/content/gdrive/MyDrive/FraudShield_AI"
+            str(Path(__file__).resolve().parent / "evaluation_data")
         )
     )
 
