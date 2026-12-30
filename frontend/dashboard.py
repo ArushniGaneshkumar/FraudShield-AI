@@ -461,23 +461,28 @@ elif page == "Predict Transaction":
         st.markdown(f"**Model:** {safe_text(result.get('model'))}  ·  **Request ID:** `{safe_text(result.get('request_id'))}`")
         st.caption(f"Timestamp: {safe_text(result.get('timestamp_utc'))}")
         st.info(safe_text(result.get("score_interpretation"), "No score interpretation returned by the API."))
-        if result.get("explanation_available") and domain == "ulb":
-            if st.button("✳  Generate ULB SHAP explanation"):
+        if result.get("explanation_available"):
+            if st.button("✳  Generate SHAP explanation"):
                 try:
-                    exp_result = api_request("POST", "/v1/explain", {"domain": domain, "features": st.session_state["last_features"]})
+                    with st.spinner("Calculating TreeSHAP contributions..."):
+                        exp_result = api_request(
+                            "POST", "/v1/explain",
+                            {"domain": domain, "features": st.session_state["last_features"]}
+                        )
                     st.session_state["last_explanation"] = exp_result
                 except Exception as exc:
                     st.error(f"SHAP request failed: {exc}")
-        elif domain != "ulb":
-            st.warning("Feature-level explainability is not implemented for IEEE-CIS or Elliptic in the current backend.")
-        if st.session_state.get("last_explanation"):
-            render_shap_explanation(st.session_state["last_explanation"])
+        else:
+            st.info("SHAP explanation is not available for this model.")
+        explanation = st.session_state.get("last_explanation")
+        if explanation and explanation.get("domain") == domain:
+            render_shap_explanation(explanation)
     help_box("Predict Transaction", [
         "Choose the correct domain. The three models require different engineered feature schemas.",
         "Upload a JSON object containing a non-empty 'features' dictionary, or a feature dictionary directly.",
         "Inspect the parsed fields before submitting. The UI cannot convert raw transactions into the training feature schema.",
         "Select Run fraud assessment. The API returns a model score, threshold, risk level, recommended action and request ID.",
-        "For ULB only, select Generate ULB SHAP explanation when the API says an explanation is available.",
+        "Select Generate SHAP explanation to inspect the selected model’s feature contributions.",
     ], "A model score is not an independently calibrated real-world fraud probability. REVIEW/APPROVE is the current backend decision output; automatic blocking is disabled.")
 
 # ============================================================
@@ -648,40 +653,69 @@ elif page == "Model Performance":
 # ============================================================
 elif page == "Explainability":
     st.markdown("### Model explainability")
-    st.caption("Feature contribution analysis is currently implemented for ULB only.")
+    st.caption("TreeSHAP feature contribution analysis for the available fraud detection models.")
+
     last = st.session_state.get("last_prediction")
     last_features = st.session_state.get("last_features")
-    if last and last.get("domain") == "ulb" and last_features:
-        st.markdown('<div class="pill">ULB prediction available</div>', unsafe_allow_html=True)
+    explanation = st.session_state.get("last_explanation")
+
+    if last and last.get("domain") in DOMAINS and last_features:
+        domain = last["domain"]
+        st.markdown(f"**Selected model:** {DOMAINS[domain]['name']}")
         st.write(f"Request ID: `{safe_text(last.get('request_id'))}`")
+
         if st.button("✳  Generate SHAP explanation", type="primary"):
             try:
                 with st.spinner("Calculating TreeSHAP contributions..."):
-                    exp = api_request("POST", "/v1/explain", {"domain": "ulb", "features": last_features})
-                st.session_state["last_explanation"] = exp
+                    explanation = api_request(
+                        "POST", "/v1/explain",
+                        {"domain": domain, "features": last_features}
+                    )
+                st.session_state["last_explanation"] = explanation
             except Exception as exc:
-                st.error(str(exc))
+                st.error(f"SHAP request failed: {exc}")
+                explanation = None
+
+        if explanation and explanation.get("domain") == domain:
+            st.markdown("---")
+            render_shap_explanation(explanation)
+        elif explanation:
+            st.info("The saved explanation belongs to a different model. Generate a new explanation.")
+
     else:
-        st.info("No ULB prediction is available in this session. Go to Predict Transaction, select ULB, and run a prediction first.")
-    explanation = st.session_state.get("last_explanation")
-    if explanation:
-        st.markdown("---")
-        render_shap_explanation(explanation)
+        st.info(
+            "No prediction is available in this session. "
+            "Go to Predict Transaction, select a model, and run a prediction first."
+        )
+
     st.markdown("#### Domain support")
     a, b, c = st.columns(3)
-    with a: st.markdown('<div class="domain-card"><b style="color:#35B8FF">ULB</b><br><span class="muted">TreeSHAP endpoint available</span></div>', unsafe_allow_html=True)
-    with b: st.markdown('<div class="domain-card"><b style="color:#B66BFF">IEEE-CIS</b><br><span class="muted">Not implemented</span></div>', unsafe_allow_html=True)
-    with c: st.markdown('<div class="domain-card"><b style="color:#19D6D0">Elliptic</b><br><span class="muted">Not implemented</span></div>', unsafe_allow_html=True)
-    help_box("Explainability", [
-        "First run a ULB prediction from Predict Transaction in this session.",
-        "Open Explainability and select Generate SHAP explanation.",
-        "Review the returned feature contributions. Positive/negative direction and magnitude should be interpreted according to the backend's SHAP response semantics.",
-        "IEEE-CIS and Elliptic explanations are not available in the current backend.",
-    ], "SHAP describes feature contribution to the model output; it does not prove causation or guarantee that a transaction is fraudulent.")
+    with a:
+        st.markdown(
+            '<div class="domain-card"><b style="color:#35B8FF">ULB</b><br>'
+            '<span class="muted">Random Forest TreeSHAP + analyst interpretation</span></div>',
+            unsafe_allow_html=True
+        )
+    with b:
+        st.markdown(
+            '<div class="domain-card"><b style="color:#B66BFF">IEEE-CIS</b><br>'
+            '<span class="muted">LightGBM TreeSHAP</span></div>',
+            unsafe_allow_html=True
+        )
+    with c:
+        st.markdown(
+            '<div class="domain-card"><b style="color:#19D6D0">Elliptic</b><br>'
+            '<span class="muted">XGBoost TreeSHAP</span></div>',
+            unsafe_allow_html=True
+        )
 
-# ============================================================
-# 7. ALERTS & MONITORING
-# ============================================================
+    help_box("Explainability", [
+        "Run a prediction before requesting its explanation.",
+        "Review positive and negative feature contributions.",
+        "For IEEE-CIS and Elliptic, SHAP contributions are in raw model-margin units, not probabilities.",
+        "Feature contributions describe model behaviour; they do not establish causation."
+    ], "Model scores and SHAP contributions are not proof that a transaction is fraudulent.")
+
 elif page == "Alerts & Monitoring":
     st.markdown("### Operational monitoring")
     st.caption("Live worker and durable queue information from the monitoring endpoints.")

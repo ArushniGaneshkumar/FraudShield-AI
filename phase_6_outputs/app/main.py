@@ -308,7 +308,7 @@ def model_information():
                 "model": state["ieee_model_type"] or "LightGBM",
                 "feature_count": len(state["ieee_columns"]),
                 "threshold": THRESHOLDS["ieee_cis"],
-                "explainability": "Not enabled",
+                "explainability": "TreeSHAP enabled",
             },
             "elliptic": {
                 "status": DOMAIN_STATUS["elliptic"],
@@ -317,7 +317,7 @@ def model_information():
                 "threshold": THRESHOLDS["elliptic"],
                 "input_mode": "Pre-engineered transaction features",
                 "graph_inference": "Not implemented",
-                "explainability": "Not enabled",
+                "explainability": "TreeSHAP enabled",
             },
         },
         "automatic_blocking": False,
@@ -544,6 +544,86 @@ def make_explanation(frame, score):
             "interpretation_note": "SHAP describes model behaviour, not causality. Feature contributions are not proof of fraud."}
 
 
+
+def make_tree_explanation(domain, frame, score):
+    """Explain one LightGBM or XGBoost prediction using TreeSHAP."""
+    if domain == "ieee_cis":
+        model = state["ieee_model"]
+        columns = state["ieee_columns"]
+    elif domain == "elliptic":
+        model = state["elliptic_model"]
+        columns = state["elliptic_columns"]
+    else:
+        raise ValueError("Unsupported tree explanation domain.")
+
+    explainer = shap.TreeExplainer(model)
+    raw_values = explainer.shap_values(frame)
+    raw_base = explainer.expected_value
+
+    # Normalize binary classifier SHAP output to the positive class.
+    if isinstance(raw_values, list):
+        values = np.asarray(raw_values[-1], dtype=float)
+    else:
+        values = np.asarray(raw_values, dtype=float)
+
+    if values.ndim == 3:
+        values = values[0, :, -1]
+    elif values.ndim == 2:
+        values = values[0]
+    else:
+        raise ValueError(f"Unexpected SHAP dimensions: {values.shape}")
+
+    base_array = np.asarray(raw_base, dtype=float).reshape(-1)
+    baseline = float(base_array[-1])
+
+    if len(values) != len(columns):
+        raise ValueError("SHAP output does not match the model feature contract.")
+
+    pairs = [
+        {
+            "feature": str(name),
+            "feature_value": float(frame.iloc[0][name]),
+            "shap_value": float(value),
+            "direction": "toward_fraud" if value > 0 else
+                         "away_from_fraud" if value < 0 else "neutral"
+        }
+        for name, value in zip(columns, values)
+    ]
+
+    positive = sorted(
+        [x for x in pairs if x["shap_value"] > 0],
+        key=lambda x: x["shap_value"], reverse=True
+    )[:10]
+
+    negative = sorted(
+        [x for x in pairs if x["shap_value"] < 0],
+        key=lambda x: x["shap_value"]
+    )[:10]
+
+    margin = baseline + float(values.sum())
+
+    return {
+        "method": "TreeSHAP",
+        "output_space": "raw_model_margin",
+        "baseline_raw_output": baseline,
+        "shap_sum_raw_output": float(values.sum()),
+        "reconstructed_raw_output": float(margin),
+        "model_score_probability": float(score),
+        "top_positive_contributors": positive,
+        "top_negative_contributors": negative,
+        "human_readable_summary": (
+            "Positive SHAP values push the model output toward the fraud class. "
+            "Negative SHAP values push it away from the fraud class. "
+            "Values are raw model-output contributions, not probability percentages."
+        ),
+        "interpretation_note": (
+            "SHAP describes how this model's features contributed to its output. "
+            "It does not establish causation or prove fraud. "
+            "Elliptic explanations apply to the supplied engineered features, "
+            "not to a complete graph-neighbourhood explanation."
+        )
+    }
+
 def append_audit(record):
     AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
     with AUDIT_PATH.open("a", encoding="utf-8") as f:
@@ -696,44 +776,65 @@ def score_transaction(payload: ScoreRequest):
 
 @app.post("/v1/explain")
 def explain_transaction(payload: ScoreRequest):
-    if payload.domain != "ulb":
-        model_keys = {
-            "ieee_cis": "ieee_model",
-            "elliptic": "elliptic_model",
-        }
+    domain = payload.domain
+    model_keys = {
+        "ulb": "ulb_model",
+        "ieee_cis": "ieee_model",
+        "elliptic": "elliptic_model",
+    }
 
-        model_key = model_keys.get(payload.domain)
+    if domain not in model_keys:
+        raise HTTPException(status_code=422, detail="Unsupported domain.")
 
-        if model_key and state.get(model_key) is not None:
-            raise HTTPException(
-                status_code=501,
-                detail={
-                    "code": "EXPLANATION_NOT_IMPLEMENTED",
-                    "domain": payload.domain,
-                    "reason": (
-                        f"{payload.domain} scoring is enabled; "
-                        "domain-specific explainability is not implemented."
-                    ),
-                },
-            )
+    if state.get(model_keys[domain]) is None:
+        _reject_unavailable(domain)
 
-        _reject_unavailable(payload.domain)
     frame = build_frame(payload)
-    try:
-        score = calculate_score("ulb", frame)
-        explanation = make_explanation(frame, score)
-    except Exception:
-        logger.exception("ULB SHAP explanation failed")
-        raise HTTPException(500, detail="Could not generate transaction explanation.")
-    risk, action = get_decision("ulb", score)
-    request_id = str(uuid.uuid4())
-    record = build_audit("ulb", request_id, score, risk, action, True)
-    write_audit(record)
-    return {"request_id": request_id, "domain": "ulb", "model": state["model_type"],
-            "model_score": score, "threshold": THRESHOLDS["ulb"], "risk_level": risk,
-            "recommended_action": action, "explanation": explanation,
-            "timestamp_utc": record["timestamp_utc"]}
 
+    try:
+        score = calculate_score(domain, frame)
+
+        if domain == "ulb":
+            explanation = make_explanation(frame, score)
+            explanation["method"] = "TreeSHAP"
+            explanation["output_space"] = "probability"
+            explanation["theoretical_interpretation"] = (
+                "The baseline score represents the model's expected output "
+                "before considering this transaction's feature contributions. "
+                "Positive SHAP contributions increase the predicted fraud score; "
+                "negative contributions decrease it. The final score is compared "
+                "with the configured ULB decision threshold. A score at or above "
+                "the threshold receives the backend's higher-risk decision. "
+                "This is a model assessment, not proof of fraudulent activity."
+            )
+        else:
+            explanation = make_tree_explanation(domain, frame, score)
+
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("%s SHAP explanation failed", domain)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not generate {domain} explanation."
+        )
+
+    risk, action = get_decision(domain, score)
+    request_id = str(uuid.uuid4())
+    record = build_audit(domain, request_id, score, risk, action, True)
+    write_audit(record)
+
+    return {
+        "request_id": request_id,
+        "domain": domain,
+        "model": model_identity(domain)[0],
+        "model_score": score,
+        "threshold": THRESHOLDS[domain],
+        "risk_level": risk,
+        "recommended_action": action,
+        "explanation": explanation,
+        "timestamp_utc": record["timestamp_utc"]
+    }
 
 # Phase 7: asynchronous transaction event processing
 from app.phase7_streaming import router as phase7_router
