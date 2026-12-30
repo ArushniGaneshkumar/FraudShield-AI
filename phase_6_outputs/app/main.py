@@ -579,16 +579,43 @@ def make_tree_explanation(domain, frame, score):
     if len(values) != len(columns):
         raise ValueError("SHAP output does not match the model feature contract.")
 
-    pairs = [
-        {
+    # Reject invalid model outputs rather than returning misleading explanations.
+    if not np.isfinite(baseline):
+        raise ValueError("SHAP baseline contains a non-finite value.")
+
+    if not np.isfinite(values).all():
+        raise ValueError("SHAP contributions contain non-finite values.")
+
+    if not np.isfinite(float(score)):
+        raise ValueError("Model score contains a non-finite value.")
+
+    # Missing input feature values are represented as JSON null, not NaN.
+    pairs = []
+    missing_feature_values = 0
+
+    for name, value in zip(columns, values):
+        feature_value = frame.iloc[0][name]
+
+        try:
+            feature_value = float(feature_value)
+            if not np.isfinite(feature_value):
+                feature_value = None
+                missing_feature_values += 1
+        except (TypeError, ValueError):
+            feature_value = None
+            missing_feature_values += 1
+
+        value = float(value)
+
+        pairs.append({
             "feature": str(name),
-            "feature_value": float(frame.iloc[0][name]),
-            "shap_value": float(value),
-            "direction": "toward_fraud" if value > 0 else
-                         "away_from_fraud" if value < 0 else "neutral"
-        }
-        for name, value in zip(columns, values)
-    ]
+            "feature_value": feature_value,
+            "shap_value": value,
+            "direction": (
+                "toward_fraud" if value > 0 else
+                "away_from_fraud" if value < 0 else "neutral"
+            )
+        })
 
     positive = sorted(
         [x for x in pairs if x["shap_value"] > 0],
